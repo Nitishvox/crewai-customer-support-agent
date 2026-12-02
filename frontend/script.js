@@ -127,6 +127,7 @@
 
   const dom = {
     // Top nav & store elements
+    cartBtn: document.getElementById("cartBtn"),
     cartCount: document.getElementById("cartCount"),
     productGrid: document.getElementById("productGrid"),
     deptSelect: document.getElementById("deptSelect"),
@@ -137,6 +138,29 @@
     ordersModal: document.getElementById("ordersModal"),
     closeOrdersModalBtn: document.getElementById("closeOrdersModalBtn"),
     ordersList: document.getElementById("ordersList"),
+    cartModal: document.getElementById("cartModal"),
+    closeCartModalBtn: document.getElementById("closeCartModalBtn"),
+    cartModalBadge: document.getElementById("cartModalBadge"),
+    cartErrorBox: document.getElementById("cartErrorBox"),
+    cartEmptyState: document.getElementById("cartEmptyState"),
+    cartItemsList: document.getElementById("cartItemsList"),
+    cartCheckoutPanel: document.getElementById("cartCheckoutPanel"),
+    cartCustomerInput: document.getElementById("cartCustomerInput"),
+    cartAddressInput: document.getElementById("cartAddressInput"),
+    cartSummaryCount: document.getElementById("cartSummaryCount"),
+    cartSubtotal: document.getElementById("cartSubtotal"),
+    cartTotal: document.getElementById("cartTotal"),
+    placeCartOrderBtn: document.getElementById("placeCartOrderBtn"),
+    askAriaCheckoutBtn: document.getElementById("askAriaCheckoutBtn"),
+    clearCartBtn: document.getElementById("clearCartBtn"),
+    cartBrowseBtn: document.getElementById("cartBrowseBtn"),
+    cartEmptyAskAriaBtn: document.getElementById("cartEmptyAskAriaBtn"),
+    cartSuccessView: document.getElementById("cartSuccessView"),
+    cartSuccessMeta: document.getElementById("cartSuccessMeta"),
+    cartSuccessOrders: document.getElementById("cartSuccessOrders"),
+    cartSuccessViewOrdersBtn: document.getElementById("cartSuccessViewOrdersBtn"),
+    cartSuccessTrackAriaBtn: document.getElementById("cartSuccessTrackAriaBtn"),
+    cartSuccessDoneBtn: document.getElementById("cartSuccessDoneBtn"),
     toast: document.getElementById("toastNotification"),
     toastMessage: document.getElementById("toastMessage"),
     locationBtn: document.getElementById("locationBtn"),
@@ -177,6 +201,8 @@
     conversations: [],
     activeId: null,
     isSending: false,
+    isCheckingOut: false,
+    lastCheckoutOrders: [],
     failedMessage: null,
     historyOpen: false,
     userLocation: CONFIG.defaultLocation,
@@ -324,7 +350,9 @@
   function loadCart() {
     try {
       const parsed = JSON.parse(localStorage.getItem(CONFIG.cartStorageKey) || "[]");
-      state.cart = Array.isArray(parsed) ? parsed : [];
+      state.cart = Array.isArray(parsed)
+        ? parsed.filter((item) => item && item.product_id && Number(item.quantity) > 0)
+        : [];
     } catch {
       state.cart = [];
     }
@@ -335,25 +363,379 @@
     try {
       localStorage.setItem(CONFIG.cartStorageKey, JSON.stringify(state.cart));
     } catch {
-      // Ignore
+      // Ignore storage errors
     }
     updateCartCount();
   }
 
+  function getCatalogProduct(productId) {
+    return state.products.find((p) => p.product_id === productId) || null;
+  }
+
+  function getCartTotalUnits() {
+    return state.cart.reduce((sum, item) => sum + Math.max(1, Number(item.quantity) || 1), 0);
+  }
+
   function updateCartCount() {
-    const total = state.cart.reduce((sum, item) => sum + (item.quantity || 1), 0);
+    const total = getCartTotalUnits();
     if (dom.cartCount) dom.cartCount.textContent = total;
+    if (dom.cartModalBadge) {
+      dom.cartModalBadge.textContent = `${total} ${total === 1 ? "item" : "items"}`;
+    }
   }
 
   function addToCart(product) {
-    const existing = state.cart.find((i) => i.product_id === product.product_id);
+    const liveProduct = getCatalogProduct(product.product_id) || product;
+    const stock = Number(liveProduct.stock ?? 0);
+    if (stock <= 0) {
+      showToast(`"${liveProduct.name}" is currently out of stock.`);
+      return;
+    }
+
+    const existing = state.cart.find((i) => i.product_id === liveProduct.product_id);
     if (existing) {
+      if ((existing.quantity || 1) >= stock) {
+        showToast(`Maximum available stock (${stock}) already in cart.`);
+        return;
+      }
       existing.quantity = (existing.quantity || 1) + 1;
     } else {
-      state.cart.push({ ...product, quantity: 1 });
+      state.cart.push({
+        product_id: liveProduct.product_id,
+        name: liveProduct.name,
+        category: liveProduct.category,
+        price: Number(liveProduct.price || 0),
+        image_icon: liveProduct.image_icon || "🛍️",
+        quantity: 1,
+      });
     }
     saveCart();
-    showToast(`Added 1x "${product.name}" to cart!`);
+    if (dom.cartModal && !dom.cartModal.hidden) {
+      renderCartModal();
+    }
+    showToast(`Added 1x "${liveProduct.name}" to cart!`);
+  }
+
+  function showCartError(message) {
+    if (!dom.cartErrorBox) return;
+    if (!message) {
+      dom.cartErrorBox.hidden = true;
+      dom.cartErrorBox.textContent = "";
+      return;
+    }
+    dom.cartErrorBox.textContent = message;
+    dom.cartErrorBox.hidden = false;
+  }
+
+  function updateCartItemQty(productId, delta) {
+    const idx = state.cart.findIndex((i) => i.product_id === productId);
+    if (idx === -1) return;
+
+    const item = state.cart[idx];
+    const liveProduct = getCatalogProduct(productId);
+    const maxStock = liveProduct ? Number(liveProduct.stock ?? 0) : 99;
+    const nextQty = (Number(item.quantity) || 1) + delta;
+
+    showCartError("");
+
+    if (nextQty <= 0) {
+      state.cart.splice(idx, 1);
+      saveCart();
+      renderCartModal();
+      showToast(`Removed "${item.name}" from cart.`);
+      return;
+    }
+
+    if (maxStock > 0 && nextQty > maxStock) {
+      showToast(`Only ${maxStock} units of "${item.name}" in stock.`);
+      return;
+    }
+
+    item.quantity = nextQty;
+    saveCart();
+    renderCartModal();
+  }
+
+  function removeFromCart(productId) {
+    const item = state.cart.find((i) => i.product_id === productId);
+    if (!item) return;
+    state.cart = state.cart.filter((i) => i.product_id !== productId);
+    showCartError("");
+    saveCart();
+    renderCartModal();
+    showToast(`Removed "${item.name}" from cart.`);
+  }
+
+  function clearCart() {
+    if (state.cart.length === 0) return;
+    state.cart = [];
+    showCartError("");
+    saveCart();
+    renderCartModal();
+    showToast("Cart cleared.");
+  }
+
+  function buildCartItemElement(item) {
+    const liveProduct = getCatalogProduct(item.product_id);
+    const name = liveProduct ? liveProduct.name : item.name;
+    const category = liveProduct ? liveProduct.category : (item.category || "Store Item");
+    const unitPrice = Number(liveProduct ? liveProduct.price : item.price) || 0;
+    const icon = (liveProduct && liveProduct.image_icon) || item.image_icon || "🛍️";
+    const stock = liveProduct ? Number(liveProduct.stock ?? 0) : null;
+    const qty = Math.max(1, Number(item.quantity) || 1);
+    const lineTotal = unitPrice * qty;
+
+    const row = document.createElement("div");
+    row.className = "cart-item-row";
+
+    const visual = document.createElement("div");
+    visual.className = "cart-item-visual";
+    visual.textContent = icon;
+
+    const info = document.createElement("div");
+    info.className = "cart-item-info";
+
+    const dept = document.createElement("div");
+    dept.className = "cart-item-dept";
+    dept.textContent = category;
+
+    const title = document.createElement("h3");
+    title.className = "cart-item-name";
+    title.textContent = name;
+
+    const meta = document.createElement("div");
+    meta.className = "cart-item-meta";
+    const priceSpan = document.createElement("span");
+    priceSpan.textContent = `$${unitPrice.toFixed(2)} each`;
+    meta.appendChild(priceSpan);
+
+    if (stock !== null) {
+      const stockSpan = document.createElement("span");
+      const lowOrOut = stock <= 0 || qty > stock;
+      stockSpan.className = `cart-item-stock${lowOrOut ? " low-or-out" : ""}`;
+      stockSpan.textContent =
+        stock > 0 ? `· ${stock} in stock` : "· Out of stock";
+      meta.appendChild(stockSpan);
+    }
+
+    const itemActions = document.createElement("div");
+    itemActions.className = "cart-item-item-actions";
+
+    const askBtn = document.createElement("button");
+    askBtn.type = "button";
+    askBtn.className = "cart-item-ask-btn";
+    askBtn.dataset.cartAskName = name;
+    askBtn.textContent = "✨ Ask Aria";
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "cart-item-remove-btn";
+    removeBtn.dataset.cartRemoveId = item.product_id;
+    removeBtn.textContent = "Remove";
+
+    itemActions.append(askBtn, removeBtn);
+    info.append(dept, title, meta, itemActions);
+
+    const right = document.createElement("div");
+    right.className = "cart-item-right";
+
+    const subtotalEl = document.createElement("div");
+    subtotalEl.className = "cart-item-subtotal";
+    subtotalEl.textContent = `$${lineTotal.toFixed(2)}`;
+
+    const qtyBox = document.createElement("div");
+    qtyBox.className = "cart-qty-controls";
+
+    const decBtn = document.createElement("button");
+    decBtn.type = "button";
+    decBtn.className = "cart-qty-btn";
+    decBtn.dataset.cartDecId = item.product_id;
+    decBtn.setAttribute("aria-label", `Decrease quantity of ${name}`);
+    decBtn.textContent = "−";
+
+    const qtyVal = document.createElement("span");
+    qtyVal.className = "cart-qty-val";
+    qtyVal.textContent = String(qty);
+
+    const incBtn = document.createElement("button");
+    incBtn.type = "button";
+    incBtn.className = "cart-qty-btn";
+    incBtn.dataset.cartIncId = item.product_id;
+    incBtn.setAttribute("aria-label", `Increase quantity of ${name}`);
+    incBtn.textContent = "+";
+    if (stock !== null && qty >= stock) {
+      incBtn.disabled = true;
+    }
+
+    qtyBox.append(decBtn, qtyVal, incBtn);
+    right.append(subtotalEl, qtyBox);
+
+    row.append(visual, info, right);
+    return row;
+  }
+
+  function renderCartModal({ showSuccess = false } = {}) {
+    updateCartCount();
+    if (!dom.cartItemsList) return;
+
+    if (dom.cartSuccessView) dom.cartSuccessView.hidden = !showSuccess;
+
+    if (showSuccess) {
+      if (dom.cartEmptyState) dom.cartEmptyState.hidden = true;
+      dom.cartItemsList.hidden = true;
+      if (dom.cartCheckoutPanel) dom.cartCheckoutPanel.hidden = true;
+      return;
+    }
+
+    const hasItems = state.cart.length > 0;
+    if (dom.cartEmptyState) dom.cartEmptyState.hidden = hasItems;
+    dom.cartItemsList.hidden = !hasItems;
+    if (dom.cartCheckoutPanel) dom.cartCheckoutPanel.hidden = !hasItems;
+
+    dom.cartItemsList.replaceChildren();
+    if (!hasItems) return;
+
+    let subtotal = 0;
+    let totalCount = 0;
+
+    state.cart.forEach((item) => {
+      const liveProduct = getCatalogProduct(item.product_id);
+      const unitPrice = Number(liveProduct ? liveProduct.price : item.price) || 0;
+      const qty = Math.max(1, Number(item.quantity) || 1);
+      subtotal += unitPrice * qty;
+      totalCount += qty;
+      dom.cartItemsList.appendChild(buildCartItemElement(item));
+    });
+
+    if (dom.cartSummaryCount) dom.cartSummaryCount.textContent = String(totalCount);
+    if (dom.cartSubtotal) dom.cartSubtotal.textContent = `$${subtotal.toFixed(2)}`;
+    if (dom.cartTotal) dom.cartTotal.textContent = `$${subtotal.toFixed(2)}`;
+    if (dom.cartAddressInput && !dom.cartAddressInput.value.trim()) {
+      dom.cartAddressInput.value = state.userLocation || CONFIG.defaultLocation;
+    }
+  }
+
+  function openCartModal() {
+    if (!dom.cartModal) return;
+    showCartError("");
+    state.lastCheckoutOrders = [];
+    if (dom.cartAddressInput) {
+      dom.cartAddressInput.value = state.userLocation || CONFIG.defaultLocation;
+    }
+    renderCartModal({ showSuccess: false });
+    dom.cartModal.hidden = false;
+  }
+
+  function closeCartModal() {
+    if (dom.cartModal) dom.cartModal.hidden = true;
+  }
+
+  function renderCheckoutSuccess(orders, totalAmount, deliveryAddress) {
+    if (!dom.cartSuccessOrders || !dom.cartSuccessMeta) return;
+    dom.cartSuccessMeta.textContent =
+      `Confirmed ${orders.length} simulated order(s) totaling $${Number(totalAmount).toFixed(2)} delivering to ${deliveryAddress}.`;
+    dom.cartSuccessOrders.replaceChildren();
+
+    orders.forEach((ord) => {
+      const row = document.createElement("div");
+      row.className = "cart-success-order-row";
+
+      const left = document.createElement("div");
+      const strongId = document.createElement("strong");
+      strongId.textContent = `${ord.order_id} `;
+      const itemText = document.createTextNode(
+        `· ${ord.product_name} (Qty: ${ord.quantity}) — $${Number(ord.amount).toFixed(2)}`
+      );
+      left.append(strongId, itemText);
+
+      const right = document.createElement("code");
+      right.textContent = ord.tracking_id || "Processing";
+
+      row.append(left, right);
+      dom.cartSuccessOrders.appendChild(row);
+    });
+
+    renderCartModal({ showSuccess: true });
+  }
+
+  async function checkoutCart() {
+    if (state.isCheckingOut || state.cart.length === 0) return;
+
+    const address = (dom.cartAddressInput ? dom.cartAddressInput.value : state.userLocation).trim();
+    const customerName =
+      (dom.cartCustomerInput ? dom.cartCustomerInput.value : "").trim() || "Valued Customer";
+
+    if (address.length < 3) {
+      showCartError("Please enter a delivery address (at least 3 characters).");
+      if (dom.cartAddressInput) dom.cartAddressInput.focus();
+      return;
+    }
+
+    showCartError("");
+    state.isCheckingOut = true;
+    if (dom.placeCartOrderBtn) {
+      dom.placeCartOrderBtn.disabled = true;
+      dom.placeCartOrderBtn.textContent = "Placing Order…";
+    }
+
+    try {
+      const response = await fetch(`${CONFIG.apiBase}/api/checkout`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          items: state.cart.map((item) => ({
+            product_id: item.product_id,
+            product_name: item.name,
+            quantity: Math.max(1, Number(item.quantity) || 1),
+          })),
+          delivery_address: address,
+          customer_name: customerName,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || "Could not place simulated order.");
+      }
+
+      setLocation(address);
+      state.lastCheckoutOrders = Array.isArray(data.orders) ? data.orders : [];
+      state.cart = [];
+      saveCart();
+      await fetchProducts();
+      renderCheckoutSuccess(state.lastCheckoutOrders, data.total_amount || 0, address);
+      showToast("Simulated order placed successfully!");
+    } catch (err) {
+      showCartError(err.message || "Checkout failed. Please try again.");
+    } finally {
+      state.isCheckingOut = false;
+      if (dom.placeCartOrderBtn) {
+        dom.placeCartOrderBtn.disabled = false;
+        dom.placeCartOrderBtn.textContent = "Place Simulated Order";
+      }
+    }
+  }
+
+  function checkoutViaAria() {
+    if (state.cart.length === 0) return;
+    const address =
+      (dom.cartAddressInput ? dom.cartAddressInput.value : "").trim() ||
+      state.userLocation ||
+      CONFIG.defaultLocation;
+
+    const first = state.cart[0];
+    const promptText =
+      state.cart.length === 1
+        ? `Order ${first.quantity} ${first.name} to ${address}`
+        : `I want to order items from my cart (${state.cart
+            .map((i) => `${i.quantity}x ${i.name}`)
+            .join(", ")}) to ${address}. Can you check stock and help me place the order?`;
+
+    closeCartModal();
+    openAria(promptText);
   }
 
   /* ---------- Catalog Rendering ---------- */
@@ -1056,11 +1438,18 @@
 
     // Deliver to location prompt (interactive, stored in localStorage)
     if (dom.locationBtn) {
-      dom.locationBtn.addEventListener("click", () => {
+      const promptLocation = () => {
         const current = state.userLocation || CONFIG.defaultLocation;
         const newLoc = window.prompt("Enter your delivery city or postal code:", current);
         if (newLoc && newLoc.trim()) {
           setLocation(newLoc.trim());
+        }
+      };
+      dom.locationBtn.addEventListener("click", promptLocation);
+      dom.locationBtn.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          promptLocation();
         }
       });
     }
@@ -1122,7 +1511,15 @@
     }
 
     // Orders Modal
-    if (dom.ordersNavBtn) dom.ordersNavBtn.addEventListener("click", showOrdersModal);
+    if (dom.ordersNavBtn) {
+      dom.ordersNavBtn.addEventListener("click", showOrdersModal);
+      dom.ordersNavBtn.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          showOrdersModal();
+        }
+      });
+    }
     if (dom.orderTrackLink) dom.orderTrackLink.addEventListener("click", (e) => {
       e.preventDefault();
       showOrdersModal();
@@ -1137,6 +1534,89 @@
         if (e.target === dom.ordersModal) closeOrdersModal();
       });
     }
+
+    // Shopping Cart Modal & Actions
+    if (dom.cartBtn) {
+      dom.cartBtn.addEventListener("click", openCartModal);
+      dom.cartBtn.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openCartModal();
+        }
+      });
+    }
+    if (dom.closeCartModalBtn) dom.closeCartModalBtn.addEventListener("click", closeCartModal);
+    if (dom.cartModal) {
+      dom.cartModal.addEventListener("click", (e) => {
+        if (e.target === dom.cartModal) closeCartModal();
+      });
+    }
+    if (dom.cartItemsList) {
+      dom.cartItemsList.addEventListener("click", (e) => {
+        const incBtn = e.target.closest("button[data-cart-inc-id]");
+        if (incBtn) {
+          updateCartItemQty(incBtn.dataset.cartIncId, 1);
+          return;
+        }
+        const decBtn = e.target.closest("button[data-cart-dec-id]");
+        if (decBtn) {
+          updateCartItemQty(decBtn.dataset.cartDecId, -1);
+          return;
+        }
+        const removeBtn = e.target.closest("button[data-cart-remove-id]");
+        if (removeBtn) {
+          removeFromCart(removeBtn.dataset.cartRemoveId);
+          return;
+        }
+        const askBtn = e.target.closest("button[data-cart-ask-name]");
+        if (askBtn) {
+          closeCartModal();
+          openAria(`Do you have ${askBtn.dataset.cartAskName} in stock?`);
+        }
+      });
+    }
+    if (dom.placeCartOrderBtn) dom.placeCartOrderBtn.addEventListener("click", checkoutCart);
+    if (dom.askAriaCheckoutBtn) dom.askAriaCheckoutBtn.addEventListener("click", checkoutViaAria);
+    if (dom.clearCartBtn) dom.clearCartBtn.addEventListener("click", clearCart);
+    if (dom.cartBrowseBtn) {
+      dom.cartBrowseBtn.addEventListener("click", () => {
+        closeCartModal();
+        const catalogEl = document.getElementById("catalog");
+        if (catalogEl) catalogEl.scrollIntoView({ behavior: "smooth" });
+      });
+    }
+    if (dom.cartEmptyAskAriaBtn) {
+      dom.cartEmptyAskAriaBtn.addEventListener("click", () => {
+        closeCartModal();
+        openAria("What popular products do you recommend right now?");
+      });
+    }
+    if (dom.cartSuccessViewOrdersBtn) {
+      dom.cartSuccessViewOrdersBtn.addEventListener("click", () => {
+        closeCartModal();
+        showOrdersModal();
+      });
+    }
+    if (dom.cartSuccessTrackAriaBtn) {
+      dom.cartSuccessTrackAriaBtn.addEventListener("click", () => {
+        const firstOrder = state.lastCheckoutOrders[0];
+        closeCartModal();
+        if (firstOrder && firstOrder.order_id) {
+          openAria(`Where is my order ${firstOrder.order_id}?`);
+        } else {
+          openAria("Where is my recent order?");
+        }
+      });
+    }
+    if (dom.cartSuccessDoneBtn) dom.cartSuccessDoneBtn.addEventListener("click", closeCartModal);
+
+    // Close modals with Escape
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (dom.cartModal && !dom.cartModal.hidden) closeCartModal();
+        if (dom.ordersModal && !dom.ordersModal.hidden) closeOrdersModal();
+      }
+    });
 
     // Order card action delegation
     if (dom.ordersList) {

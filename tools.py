@@ -221,6 +221,72 @@ def check_inventory(product_name: str) -> str:
 # 2. Placing an order
 # ---------------------------------------------------------------------------
 
+def _match_product_in_list(
+    products: list[dict[str, Any]],
+    product_name: str = "",
+    product_id: str = "",
+) -> dict[str, Any] | None:
+    """Find a product in a product list by ID, exact/substring name, or token overlap."""
+    pid = (product_id or "").strip().lower()
+    if pid:
+        for p in products:
+            if str(p.get("product_id", "")).strip().lower() == pid:
+                return p
+
+    target_name_lower = (product_name or "").lower().strip()
+    if not target_name_lower:
+        return None
+
+    for p in products:
+        p_lower = p.get("name", "").lower()
+        if target_name_lower in p_lower or p_lower in target_name_lower:
+            return p
+
+    q_tokens = _tokenize(target_name_lower)
+    for p in products:
+        if q_tokens & _tokenize(p.get("name", "")):
+            return p
+
+    return None
+
+
+def _next_order_num(existing_orders: list[dict[str, Any]]) -> int:
+    """Return the highest existing numeric order suffix (minimum 1000)."""
+    max_num = 1000
+    for ord_item in existing_orders:
+        m = re.search(r"ORD(\d+)", str(ord_item.get("order_id", "")))
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    return max_num
+
+
+def _create_order_entry(
+    order_num: int,
+    product: dict[str, Any],
+    qty: int,
+    delivery_address: str,
+    customer_name: str,
+) -> dict[str, Any]:
+    """Build an order dictionary and deduct stock from the passed product dict."""
+    product["stock"] = int(product.get("stock", 0)) - qty
+    new_order_id = f"ORD{order_num}"
+    unit_price = float(product.get("price", 0.0))
+    total_amount = round(unit_price * qty, 2)
+    tracking_id = f"TRK-{uuid.uuid4().hex[:8].upper()}"
+    est_delivery = "2026-11-25"
+    return {
+        "order_id": new_order_id,
+        "customer_name": customer_name,
+        "product_name": product.get("name"),
+        "quantity": qty,
+        "delivery_address": delivery_address,
+        "order_status": "Processing",
+        "tracking_id": tracking_id,
+        "estimated_delivery": est_delivery,
+        "amount": total_amount,
+    }
+
+
 def place_order_record(
     product_name: str,
     quantity: int = 1,
@@ -239,23 +305,7 @@ def place_order_record(
     with _DB_LOCK:
         data = _read_knowledge_base()
         products = data.get("products", [])
-        product = None
-
-        # Exact / substring match
-        target_name_lower = product_name.lower().strip()
-        for p in products:
-            p_lower = p.get("name", "").lower()
-            if target_name_lower in p_lower or p_lower in target_name_lower:
-                product = p
-                break
-
-        # Token match fallback
-        if not product:
-            q_tokens = _tokenize(product_name)
-            for p in products:
-                if q_tokens & _tokenize(p.get("name", "")):
-                    product = p
-                    break
+        product = _match_product_in_list(products, product_name=product_name)
 
         if not product:
             return {
@@ -263,7 +313,7 @@ def place_order_record(
                 "message": f"Could not find product matching '{product_name}'. Please verify the product name.",
             }
 
-        available_stock = product.get("stock", 0)
+        available_stock = int(product.get("stock", 0))
         if available_stock < qty:
             return {
                 "status": "out_of_stock",
@@ -273,37 +323,20 @@ def place_order_record(
                 "message": f"Insufficient stock for '{product.get('name')}'. Only {available_stock} units available.",
             }
 
-        # Deduct stock
-        product["stock"] = available_stock - qty
-
-        # Generate new sequential order ID
         existing_orders = data.get("orders", [])
-        max_num = 1000
-        for ord_item in existing_orders:
-            m = re.search(r"ORD(\d+)", str(ord_item.get("order_id", "")))
-            if m:
-                max_num = max(max_num, int(m.group(1)))
-        new_order_id = f"ORD{max_num + 1}"
-
-        unit_price = float(product.get("price", 0.0))
-        total_amount = round(unit_price * qty, 2)
-        tracking_id = f"TRK-{uuid.uuid4().hex[:8].upper()}"
-        est_delivery = "2026-11-25"
-
-        new_order = {
-            "order_id": new_order_id,
-            "customer_name": c_name,
-            "product_name": product.get("name"),
-            "quantity": qty,
-            "delivery_address": addr,
-            "order_status": "Processing",
-            "tracking_id": tracking_id,
-            "estimated_delivery": est_delivery,
-            "amount": total_amount,
-        }
+        new_order = _create_order_entry(
+            _next_order_num(existing_orders) + 1,
+            product,
+            qty,
+            addr,
+            c_name,
+        )
         existing_orders.append(new_order)
         _write_knowledge_base(data)
 
+    new_order_id = new_order["order_id"]
+    total_amount = new_order["amount"]
+    est_delivery = new_order["estimated_delivery"]
     logger.info("Placed order %s for %s x%d", new_order_id, product.get("name"), qty)
     return {
         "status": "confirmed",
@@ -314,13 +347,102 @@ def place_order_record(
         "amount": total_amount,
         "delivery_address": addr,
         "order_status": "Processing",
-        "tracking_number": tracking_id,
+        "tracking_number": new_order["tracking_id"],
         "estimated_delivery": est_delivery,
         "message": (
             f"Order **{new_order_id}** placed successfully! "
             f"**{qty}x {product.get('name')}** (Total: **${total_amount:.2f}**) "
             f"delivering to **{addr}** by **{est_delivery}**."
         ),
+    }
+
+
+def place_cart_orders_record(
+    items: list[dict[str, Any]],
+    delivery_address: str = "San Francisco, CA 94105",
+    customer_name: str = "Valued Customer",
+) -> dict[str, Any]:
+    """Atomically validate stock for all cart items, deduct inventory, and create orders."""
+    if not items:
+        return {
+            "status": "error",
+            "message": "Your cart is empty. Add at least one item before checking out.",
+        }
+
+    addr = (delivery_address or "").strip()
+    if not addr:
+        return {
+            "status": "error",
+            "message": "Please provide a delivery address before placing your order.",
+        }
+    c_name = (customer_name or "Valued Customer").strip() or "Valued Customer"
+
+    with _DB_LOCK:
+        data = _read_knowledge_base()
+        products = data.get("products", [])
+
+        # Aggregate requested quantities per product so duplicate cart rows are validated accurately
+        resolved_items: list[tuple[dict[str, Any], int]] = []
+        requested_by_id: dict[str, int] = {}
+
+        for raw in items:
+            pid = str(raw.get("product_id", "") or "")
+            pname = str(raw.get("product_name", "") or "")
+            try:
+                qty = int(raw.get("quantity", 1))
+            except (ValueError, TypeError):
+                qty = 0
+            if qty < 1:
+                return {
+                    "status": "error",
+                    "message": f"Invalid quantity for '{pname or pid}'. Quantity must be at least 1.",
+                }
+
+            product = _match_product_in_list(products, product_name=pname, product_id=pid)
+            if not product:
+                return {
+                    "status": "error",
+                    "message": f"Product '{pname or pid}' was not found in the catalog.",
+                }
+
+            key = str(product.get("product_id") or product.get("name"))
+            requested_by_id[key] = requested_by_id.get(key, 0) + qty
+            available_stock = int(product.get("stock", 0))
+            if requested_by_id[key] > available_stock:
+                return {
+                    "status": "out_of_stock",
+                    "product_name": product.get("name"),
+                    "available_stock": available_stock,
+                    "requested_quantity": requested_by_id[key],
+                    "message": (
+                        f"Insufficient stock for '{product.get('name')}'. "
+                        f"Only {available_stock} units available."
+                    ),
+                }
+            resolved_items.append((product, qty))
+
+        existing_orders = data.get("orders", [])
+        next_num = _next_order_num(existing_orders)
+        created_orders: list[dict[str, Any]] = []
+
+        for product, qty in resolved_items:
+            next_num += 1
+            new_order = _create_order_entry(next_num, product, qty, addr, c_name)
+            existing_orders.append(new_order)
+            created_orders.append(new_order)
+
+        _write_knowledge_base(data)
+
+    total_amount = round(sum(float(o["amount"]) for o in created_orders), 2)
+    order_ids = ", ".join(o["order_id"] for o in created_orders)
+    logger.info("Placed %d cart order(s): %s", len(created_orders), order_ids)
+    return {
+        "status": "confirmed",
+        "orders": created_orders,
+        "total_amount": total_amount,
+        "delivery_address": addr,
+        "customer_name": c_name,
+        "message": f"Placed {len(created_orders)} order(s) ({order_ids}) totaling ${total_amount:.2f}.",
     }
 
 

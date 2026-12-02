@@ -254,6 +254,109 @@
     </div>
   </div>
 
+  <!-- Shopping Cart Modal -->
+  <div class="modal-backdrop" id="cartModal" hidden role="dialog" aria-modal="true" aria-labelledby="cartModalTitle">
+    <div class="modal-dialog modal-dialog-cart">
+      <div class="modal-dialog-header">
+        <div>
+          <div class="cart-header-title-row">
+            <h2 class="modal-heading" id="cartModalTitle">Your Shopping Cart</h2>
+            <span class="cart-modal-badge" id="cartModalBadge">0 items</span>
+          </div>
+          <p class="modal-subheading">Adjust quantities, ask Aria about items, or place a simulated order</p>
+        </div>
+        <button class="modal-close-icon" id="closeCartModalBtn" type="button" aria-label="Close cart">&times;</button>
+      </div>
+
+      <div class="modal-dialog-body">
+        <div class="modal-notice-banner">
+          <span>🛒 <strong>Sandbox Cart</strong>: Adjust quantities or place simulated orders into Aria Market’s live inventory. No real payment is charged.</span>
+        </div>
+
+        <!-- Inline Cart Error -->
+        <div class="cart-error-banner" id="cartErrorBox" role="alert" hidden></div>
+
+        <!-- Empty State -->
+        <div class="cart-empty-state" id="cartEmptyState" hidden>
+          <div class="cart-empty-icon">🛍️</div>
+          <h3>Your cart is currently empty</h3>
+          <p>Add products from the catalog or ask Aria to check stock and recommend items.</p>
+          <div class="cart-empty-actions">
+            <button class="btn-primary-checkout" id="cartBrowseBtn" type="button">Browse Catalog</button>
+            <button class="btn-secondary-aria" id="cartEmptyAskAriaBtn" type="button">✨ Ask Aria for Picks</button>
+          </div>
+        </div>
+
+        <!-- Cart Items Feed -->
+        <div class="cart-items-list" id="cartItemsList"></div>
+
+        <!-- Cart Checkout & Summary Panel -->
+        <div class="cart-checkout-box" id="cartCheckoutPanel" hidden>
+          <div class="cart-form-grid">
+            <label class="cart-field">
+              <span>Customer Name</span>
+              <input type="text" id="cartCustomerInput" maxlength="100" placeholder="Valued Customer" />
+            </label>
+            <label class="cart-field">
+              <span>Delivery Address</span>
+              <input type="text" id="cartAddressInput" maxlength="250" placeholder="Enter street, city & postal code" />
+            </label>
+          </div>
+
+          <div class="cart-summary-rows">
+            <div class="cart-summary-line">
+              <span>Subtotal (<span id="cartSummaryCount">0</span> items)</span>
+              <strong id="cartSubtotal">$0.00</strong>
+            </div>
+            <div class="cart-summary-line">
+              <span>Aria Express Shipping</span>
+              <span class="cart-free-tag">FREE</span>
+            </div>
+            <div class="cart-summary-line cart-summary-total">
+              <span>Simulated Order Total</span>
+              <strong id="cartTotal">$0.00</strong>
+            </div>
+          </div>
+
+          <div class="cart-action-bar">
+            <button class="btn-primary-checkout" id="placeCartOrderBtn" type="button">
+              Place Simulated Order
+            </button>
+            <button class="btn-secondary-aria" id="askAriaCheckoutBtn" type="button">
+              ✨ Order via Aria AI
+            </button>
+            <button class="btn-danger-ghost" id="clearCartBtn" type="button">
+              Clear Cart
+            </button>
+          </div>
+        </div>
+
+        <!-- Checkout Confirmation View -->
+        <div class="cart-success-card" id="cartSuccessView" hidden>
+          <div class="cart-success-header">
+            <span class="cart-success-check">✓</span>
+            <div>
+              <h3>Order Placed in Demo Sandbox!</h3>
+              <p id="cartSuccessMeta">Your simulated order has been saved and inventory was updated.</p>
+            </div>
+          </div>
+          <div class="cart-success-orders" id="cartSuccessOrders"></div>
+          <div class="cart-action-bar">
+            <button class="btn-primary-checkout" id="cartSuccessViewOrdersBtn" type="button">
+              View in Returns & Orders
+            </button>
+            <button class="btn-secondary-aria" id="cartSuccessTrackAriaBtn" type="button">
+              ✨ Track with Aria
+            </button>
+            <button class="btn-danger-ghost" id="cartSuccessDoneBtn" type="button">
+              Continue Shopping
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div class="toast-popup" id="toastNotification" role="alert" hidden>
     <span class="toast-check">✓</span>

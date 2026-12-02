@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from crew import SupportCrewError, is_groq_configured, run_support_crew
-from tools import _read_knowledge_base, get_all_products
+from tools import _read_knowledge_base, get_all_products, place_cart_orders_record
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
@@ -81,6 +81,35 @@ class ErrorResponse(BaseModel):
     detail: str
 
 
+class CartCheckoutItem(BaseModel):
+    product_id: str = Field("", max_length=64)
+    product_name: str = Field("", max_length=200)
+    quantity: int = Field(1, ge=1, le=99)
+
+
+class CartCheckoutRequest(BaseModel):
+    items: list[CartCheckoutItem] = Field(..., min_length=1, max_length=30)
+    delivery_address: str = Field(..., min_length=3, max_length=300)
+    customer_name: str = Field("Valued Customer", max_length=120)
+
+    @field_validator("delivery_address")
+    @classmethod
+    def clean_address(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise ValueError("Please enter a valid delivery address.")
+        return cleaned
+
+
+class CartCheckoutResponse(BaseModel):
+    status: str
+    orders: list[dict[str, Any]]
+    total_amount: float
+    delivery_address: str
+    customer_name: str
+    message: str
+
+
 # ---------------------------------------------------------------------------
 # Application
 # ---------------------------------------------------------------------------
@@ -130,7 +159,7 @@ async def health() -> HealthResponse:
 
 @app.get("/api/products", tags=["store"])
 async def get_products() -> list[dict[str, Any]]:
-    """Return all products in the Amazon-style catalog."""
+    """Return all products in the Aria Market catalog."""
     return get_all_products()
 
 
@@ -138,6 +167,30 @@ async def get_products() -> list[dict[str, Any]]:
 async def get_orders() -> list[dict[str, Any]]:
     """Return existing orders for order tracking."""
     return _read_knowledge_base().get("orders", [])
+
+
+@app.post(
+    "/api/checkout",
+    response_model=CartCheckoutResponse,
+    responses={
+        400: {"model": ErrorResponse, "description": "Invalid checkout request."},
+        409: {"model": ErrorResponse, "description": "Insufficient product stock."},
+    },
+    tags=["store"],
+)
+async def checkout_cart(payload: CartCheckoutRequest) -> CartCheckoutResponse:
+    """Place simulated orders for items in the customer's cart."""
+    result = place_cart_orders_record(
+        items=[item.model_dump() for item in payload.items],
+        delivery_address=payload.delivery_address,
+        customer_name=payload.customer_name,
+    )
+    status = result.get("status")
+    if status == "out_of_stock":
+        raise HTTPException(status_code=409, detail=result.get("message", "Insufficient stock."))
+    if status != "confirmed":
+        raise HTTPException(status_code=400, detail=result.get("message", "Could not complete checkout."))
+    return CartCheckoutResponse(**result)
 
 
 @app.post(
